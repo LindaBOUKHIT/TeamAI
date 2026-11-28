@@ -44,6 +44,16 @@ python -m teamai.data.loader    # vérification : affiche les statistiques du co
 
 Pas envie de télécharger 1,5 Go de logs ? `data/sample/` contient un échantillon versionné (dès SCRUM-18).
 
+## Démonstrations
+
+Site du volet A : https://lindaboukhit.github.io/TeamAI/ · vidéos jointes à la [version v1.0](https://github.com/LindaBOUKHIT/TeamAI/releases/tag/v1.0) :
+
+- [démo du volet A](https://github.com/LindaBOUKHIT/TeamAI/releases/download/v1.0/demo_volet_A.mp4) (30 s) ;
+- [démo du volet B](https://github.com/LindaBOUKHIT/TeamAI/releases/download/v1.0/demo_volet_B.mp4) (1 min 38, 1 agent, modèle adapté) et sa [version courte](https://github.com/LindaBOUKHIT/TeamAI/releases/download/v1.0/demo_volet_B_courte.mp4) (50 s, attente accélérée et signalée) ;
+- [présentation du projet en 1 minute](https://github.com/LindaBOUKHIT/TeamAI/releases/download/v1.0/TeamAI_presentation_1min.mp4), sous-titrée.
+
+Scénario de démonstration : [docs/soutenance/scenario_demo.md](docs/soutenance/scenario_demo.md).
+
 ## Jalons
 
 | Date | Jalon |
