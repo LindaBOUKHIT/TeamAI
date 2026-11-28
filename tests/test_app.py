@@ -56,9 +56,10 @@ def test_limit(monkeypatch):
     calls = []
     monkeypatch.setattr(app, "official_splits_available", lambda: True)
     monkeypatch.setattr(app, "demo_split", lambda: {})
-    monkeypatch.setattr(app, "get_retriever", lambda mock: None)
-    monkeypatch.setattr(app.single_agent, "explain_block", lambda bid, *a, **kw:
-                        calls.append(bid) or valid_record())
+    monkeypatch.setattr(app, "get_templates", lambda: None)
+    monkeypatch.setattr(app, "prepare_block", lambda bid, *a, **kw: {"block_id": bid})
+    monkeypatch.setattr(app, "explain_one_agent", lambda block, caller:
+                        calls.append(block["block_id"]) or valid_record())
     text = app.analyze("\n".join(f"log blk_{i}" for i in range(6)), configuration="1 agent", mock=True)
     assert len(calls) == 5 and "Limite de 5 blocs" in text
 
@@ -90,11 +91,40 @@ def test_mock_three_agents(monkeypatch):
     require_sample()
     monkeypatch.setattr(app, "get_caller", forbidden_load)
     monkeypatch.setenv("TEAMAI_SLM_MOCK", "original")
-    text = app.analyze(app.choose_examples()[0], mock=True)
+    text = app.analyze(app.choose_examples()[0], "3 agents", mock=True)
     assert "Mode factice actif" in text and "### Résumé" in text
     assert "search" in text and "writer" in text and "checker" in text
     assert "Nombre d'appels : 3" in text
     assert app.os.environ["TEAMAI_SLM_MOCK"] == "original"
+
+
+def test_one_agent_uses_evaluated_v16_chain(monkeypatch):
+    """Le mode 1 agent passe par la chaîne v16 évaluée (schéma fermé), plus par l'ancienne chaîne SCRUM-37."""
+    require_sample()
+    monkeypatch.setattr(app, "get_caller", forbidden_load)
+    monkeypatch.setattr(app, "get_retriever", forbidden_load)
+    monkeypatch.setattr(app.single_agent, "explain_block", forbidden_load)
+    formats, original = [], app.orchestrator.mock_call_slm
+
+    def caller(prompt, response_format):
+        """Relève le format demandé puis répond comme l'appelant factice."""
+        formats.append(response_format)
+        return original(prompt, response_format)
+
+    monkeypatch.setattr(app.orchestrator, "mock_call_slm", caller)
+    text = app.analyze(app.choose_examples()[0], "1 agent", mock=True)
+    assert "### Résumé" in text and "### Faits observés" in text
+    assert "single&#95;agent" in text and "Nombre d'appels : 1" in text
+    assert "Sortie brute" not in text
+    assert formats and all(f["type"] == "json_object" and "faits_observes" in f["schema"]["properties"] for f in formats)
+
+
+def test_defaults_are_retained_configuration():
+    """Sans réglage, l'analyse utilise la configuration retenue : 1 agent, modèle adapté."""
+    import inspect
+    defaults = inspect.signature(app.analyze).parameters
+    assert defaults["configuration"].default == "1 agent" and defaults["model"].default == "adapté"
+    assert app.resolve_path(app.DEFAULT_ADAPTER).exists()
 
 
 @pytest.mark.parametrize("invalid", [False, True])
