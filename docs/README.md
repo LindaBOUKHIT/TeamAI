@@ -33,7 +33,7 @@ docs/
 │   └── figures/                Figures issues de eval/results/                      SCRUM-44
 └── soutenance/
     ├── J3_revue.pdf            Support de la revue J3                               SCRUM-32
-    ├── scenario_demo.md        Scénario + liens des vidéos de secours               SCRUM-51
+    ├── scenario_demo.md        Scénario + liens des vidéos (version v1.0)           SCRUM-51
     ├── pitch.pdf               Pitch                                                SCRUM-52
     └── presentation.pdf        Présentation                                         SCRUM-52
 ```
