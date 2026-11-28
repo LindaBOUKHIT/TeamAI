@@ -16,10 +16,13 @@ from teamai.contracts import validate_answer
 from teamai.paths import SAMPLE, SPLITS, resolve_path
 from volet_b.agents import doc_chat, orchestrator, single_agent
 from volet_b.app import ui
+from volet_b.agents.validate import check_answer
+from volet_b.slm.v16 import runtime
 from volet_b.slm.v16.facts import prepare_block
 
 BANNER = "Démo locale. Les explications sont générées et peuvent être fausses ; vérifiez les lignes citées."
 LOCK = threading.Lock()
+DEFAULT_ADAPTER = "eval/results/SCRUM-39/kaggle_final/adapter_r8_qv.gguf"  # configuration retenue : 1 agent, adapté
 DEMO_MAX_LINES = 20  # exemple de 39 lignes mesuré le 24/11 : 4329 tokens demandés pour 4096
 
 
@@ -134,20 +137,36 @@ def get_templates():
     return compile_templates(SAMPLE / "HDFS.log_templates.csv")
 
 
-class PassageRecorder:
-    """Retient les passages réellement fournis à la chaîne à un agent."""
+def explain_one_agent(block, caller):
+    """Chaîne évaluée « 1 agent » : prompt et schéma v16, une correction au plus, contrôles v16.
 
-    def __init__(self, retriever):
-        """Associe le retriever partagé à un journal propre au bloc."""
-        self.retriever, self.passages = retriever, []
+    Mêmes appels que volet_b.slm.v16.explain.explain_block, via l'appelant partagé avec les 3 agents.
+    Pas de recherche documentaire : la réponse v16 n'a pas de sources.
+    """
+    def infer(current, prompt, attempt):
+        """Appel contraint par le schéma fermé du bloc, puis contrôles de la réponse."""
+        out = caller(prompt, {"type": "json_object", "schema": runtime.schema(current)})
+        response = {"choices": [{"message": {"content": out["text"]}, "finish_reason": out["finish_reason"]}],
+                    "usage": {"prompt_tokens": out["prompt_tokens"], "completion_tokens": out["new_tokens"]}}
+        return runtime.evaluate_response(response, current, prompt, out["seconds"], attempt)
 
-    def search(self, query, k):
-        """Recherche et conserve les passages sans modifier leurs identifiants."""
-        self.passages = self.retriever.search(query, k)
-        return self.passages
+    context_error = getattr(caller, "context_error", lambda prompt: None)
+    result = runtime.run_block(block, infer, lambda response: None, context_error)
+    attempts = [a for a in (result["first_response"], result["second_response"]) if a]
+    answer, c5_errors = check_answer(result["text"], allowed_sources=[])
+    errors = list(dict.fromkeys(c5_errors + result["errors"] + result["factual_errors"]
+                                + ([f"correction impossible : {result['retry_error']}"] if result["retry_error"] else [])))
+    steps = []
+    for a in attempts:
+        found = a["errors"] + a["factual_errors"]
+        verdict = "accepte" if not found else "corriger" if a is not attempts[-1] else "rejete"
+        steps.append(dict(agent="single_agent", tentative=a["attempt"], verdict=verdict, errors=found,
+                          seconds=round(a["seconds"], 2)))
+    return dict(id=block["block_id"], raw_text=result["text"], parsed_response=answer, errors=errors,
+                passages=[], n_calls=len(attempts), steps=steps, seconds=result["seconds"])
 
 
-def analyze(text, configuration="3 agents", model="base", adapter="", mock=False):
+def analyze(text, configuration="1 agent", model="adapté", adapter=DEFAULT_ADAPTER, mock=False):
     """Contrôle toute l'entrée puis explique au plus cinq blocs, sans accès au test."""
     banner = BANNER + (" **Mode factice actif (sans modèle).**" if mock else "")
     blocks = single_agent.lines_by_block(text.splitlines())
@@ -171,21 +190,17 @@ def analyze(text, configuration="3 agents", model="base", adapter="", mock=False
         previous = os.environ.get("TEAMAI_SLM_MOCK")
         os.environ["TEAMAI_SLM_MOCK"] = "1" if mock else "0"
         try:
-            retriever = get_retriever(mock)
+            retriever = get_retriever(mock) if configuration == "3 agents" else None
             for bid, lines in list(blocks.items())[:5]:
                 start = time.perf_counter()
                 try:
+                    numbered = [(n, line) for n, line in enumerate(text.splitlines(), 1) if line in lines]
+                    block = prepare_block(bid, numbered, get_templates(), split=split.get(bid))
+                    caller = orchestrator.mock_call_slm if mock else get_caller(adapter)
                     if configuration == "3 agents":
-                        numbered = [(n, line) for n, line in enumerate(text.splitlines(), 1) if line in lines]
-                        block = prepare_block(bid, numbered, get_templates(), split=split.get(bid))
-                        caller = orchestrator.mock_call_slm if mock else get_caller(adapter)
                         record = orchestrator.explain_block_three_agents(block, retriever, caller)
                     else:
-                        recorder = PassageRecorder(retriever)
-                        record = single_agent.explain_block(bid, lines, recorder, adapter=adapter)
-                        record.update(passages=recorder.passages, n_calls=1, steps=[dict(
-                            agent="single_agent", tentative=1, verdict="rejete" if record['errors'] else "accepte",
-                            errors=record['errors'], seconds=record['seconds'])])
+                        record = explain_one_agent(block, caller)
                     record["total_seconds"] = time.perf_counter() - start
                     output.append(render_block(record))
                 except Exception as exc:
@@ -300,12 +315,12 @@ def build_app(mock=False):
         gr.HTML(ui.HEADER)
         with gr.Accordion("Réglages du moteur", open=False, elem_classes="vg-settings"):
             with gr.Row():
-                configuration = gr.Radio(["1 agent", "3 agents"], value="3 agents", label="Architecture",
-                                         info="3 agents : recherche documentaire, rédaction puis contrôle.")
-                model = gr.Radio(["base", "adapté"], value="base", label="Modèle",
+                configuration = gr.Radio(["1 agent", "3 agents"], value="1 agent", label="Architecture",
+                                         info="1 agent : configuration retenue. 3 agents : recherche documentaire, rédaction puis contrôle.")
+                model = gr.Radio(["base", "adapté"], value="adapté", label="Modèle",
                                  info="Adapté : Gemma 4 avec l'adaptateur LoRA de l'équipe.")
             with gr.Row():
-                adapter = gr.Textbox(label="Chemin de l'adaptateur GGUF", placeholder="vide = modèle de base")
+                adapter = gr.Textbox(DEFAULT_ADAPTER, label="Chemin de l'adaptateur GGUF", placeholder="vide = modèle de base")
                 mock_mode = gr.Checkbox(value=mock, label="Mode factice (sans modèle)",
                                         info="Pour découvrir l'interface sans charger le modèle.")
             mock_notice = gr.Markdown("Mode factice actif (sans modèle)." if mock else "")
